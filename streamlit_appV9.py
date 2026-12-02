@@ -164,7 +164,7 @@ TEAM_TO_SAO_SLUG = {
     "UTA": "mammoth"
 }
 
-API_KEY = "eb2f21357421de2e59684399dbb27162"
+API_KEY = st.secrets["ODDS_API_KEY"]
 
 DEFAULT_STATS = {
     "games": 0,
