@@ -164,7 +164,7 @@ TEAM_TO_SAO_SLUG = {
     "UTA": "mammoth"
 }
 
-API_KEY = "abd6a7659c64fd320752e57fef58691b"
+API_KEY = "eb2f21357421de2e59684399dbb27162"
 
 DEFAULT_STATS = {
     "games": 0,
@@ -204,7 +204,7 @@ def decimal_to_prob(decimal_odds):
 
 @st.cache_data(ttl=21600)
 def get_team_game_log_apiweb(team_abbr):
-    season = "20252026"
+    season = "20262027"
     schedule_url = f"https://api-web.nhle.com/v1/club-schedule-season/{team_abbr}/{season}"
 
     try:
@@ -215,10 +215,18 @@ def get_team_game_log_apiweb(team_abbr):
 
     games = []
 
+   
     final_games = [
         g for g in schedule.get("games", [])
-        if g.get("gameState") == "FINAL"
-    ][-10:]
+        if g.get("gameState") in ("FINAL", "OFF")
+        and g.get("gameType") == 2
+    ]
+
+    final_games = sorted(
+        final_games,
+        key=lambda g: g.get("gameDate", "")
+    )[-10:]
+
 
     for g in final_games:
         game_id = g["id"]
@@ -311,7 +319,17 @@ def get_odds_draftkings_only():
     }
 
     r = requests.get(url, params=params, timeout=15)
-    r.raise_for_status()
+
+    if r.status_code != 200:
+        st.error(f"Odds API returned HTTP {r.status_code}")
+        try:
+            error_data = r.json()
+            st.error(error_data.get("error_code", "Unknown API error"))
+            st.error(error_data.get("message", "No details provided"))
+        except ValueError:
+            st.error("The API returned a non-JSON error response.")
+        st.stop()
+
     return r.json()
 
 TEAM_MAP = {
@@ -557,53 +575,77 @@ def win_prob_normal(pred_total, line, side, sigma=2.00):
     else:
         return 0.0
 
+
 @st.cache_data(ttl=21600)
 def compute_team_stats_from_nst():
     url = (
-        "https://www.naturalstattrick.com/teamtable.php?"
-        "fromseason=20252026&thruseason=20252026&stype=2&sit=all"
+        "https://moneypuck.com/moneypuck/playerData/"
+        "seasonSummary/2026/regular/teams.csv"
     )
 
     try:
-        tables = pd.read_html(url)
+        df = pd.read_csv(url)
+
+        required = [
+            "team", "situation", "games_played",
+            "goalsFor", "goalsAgainst",
+            "xGoalsFor", "xGoalsAgainst",
+            "shotsOnGoalFor", "shotsOnGoalAgainst"
+        ]
+
+        missing = [c for c in required if c not in df.columns]
+        if missing:
+            st.error(f"MoneyPuck missing columns: {missing}")
+            st.stop()
+
+        df = df[df["situation"] == "all"].copy()
+
+        if len(df) != 32 or df["team"].nunique() != 32:
+            st.error("MoneyPuck did not return 32 unique teams.")
+            st.stop()
+
+        numeric_cols = required[2:]
+        for col in numeric_cols:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+        if df[numeric_cols].isna().any().any():
+            st.error("MoneyPuck returned missing numeric statistics.")
+            st.stop()
+
+        if (df["games_played"] <= 0).any():
+            st.error("MoneyPuck returned invalid games played.")
+            st.stop()
+
+        stats = {}
+
+        for _, row in df.iterrows():
+            team = str(row["team"]).upper().strip()
+            gp = row["games_played"]
+
+            gf = row["goalsFor"]
+            ga = row["goalsAgainst"]
+            xgf = row["xGoalsFor"]
+            xga = row["xGoalsAgainst"]
+            sf = row["shotsOnGoalFor"]
+            sa = row["shotsOnGoalAgainst"]
+
+            stats[team] = {
+                "games": int(gp),
+                "GF/G": gf / gp,
+                "GA/G": ga / gp,
+                "xGF/G": xgf / gp,
+                "xGA/G": xga / gp,
+                "SF/G": sf / gp,
+                "SA/G": sa / gp,
+                "Pace (SF+SA)": (sf + sa) / gp
+            }
+
+        return stats
+
     except Exception as e:
-        print("NST ERROR:", e)
-        return {}
+        st.error(f"MoneyPuck data download failed: {e}")
+        st.stop()
 
-    if not tables:
-        print("NST ERROR: No tables returned.")
-        return {}
-
-    df = tables[0]
-    df.columns = [str(c).strip().lower().replace(" ", "_") for c in df.columns]
-
-    stats = {}
-
-    for _, row in df.iterrows():
-        team = str(row["team"]).upper().strip()
-        gp = row.get("gp", 0)
-        if gp == 0:
-            continue
-
-        gf = row.get("gf", 0)
-        ga = row.get("ga", 0)
-        xgf = row.get("xgf", 0)
-        xga = row.get("xga", 0)
-        sf = row.get("sf", 0)
-        sa = row.get("sa", 0)
-
-        stats[team] = {
-            "games": gp,
-            "GF/G": gf / gp,
-            "GA/G": ga / gp,
-            "xGF/G": xgf / gp,
-            "xGA/G": xga / gp,
-            "SF/G": sf / gp,
-            "SA/G": sa / gp,
-            "Pace (SF+SA)": (sf + sa) / gp,
-        }
-
-    return stats
 
 def compute_last10_stats_apiweb(team_games):
     if not team_games:
@@ -1250,6 +1292,7 @@ def main():
         teams_in_today.add(g["away_abbr"])
         teams_in_today.add(g["home_abbr"])
 
+
     # FIXED: use NST output directly
     team_stats = compute_team_stats_from_nst()
 
@@ -1492,6 +1535,41 @@ def main():
         return
 
     df = pd.DataFrame(rows)
+
+
+    # V10 - O/U PROBABILITY COMPARISON
+    with st.expander("V10 - Probability Comparison"):
+        comparison = []
+
+        for _, game in df.iterrows():
+            if pd.isna(game["Line"]):
+                continue
+
+            predicted = float(game["Proj"])
+            line = float(game["Line"])
+
+            p135 = win_prob_normal(
+                predicted, line, "OVER", sigma=1.35
+            )
+            p200 = win_prob_normal(
+                predicted, line, "OVER", sigma=2.00
+            )
+
+            comparison.append({
+                "Matchup": f"{game['Away']} @ {game['Home']}",
+                "Projection": predicted,
+                "DK Line": line,
+                "Over % (1.35)": round(p135 * 100, 1),
+                "Over % (2.00)": round(p200 * 100, 1),
+                "Difference": round((p135 - p200) * 100, 1)
+            })
+
+        st.dataframe(
+            pd.DataFrame(comparison),
+            hide_index=True,
+            use_container_width=True
+        )
+
 
     best_bet_idx = df["_EV_MAX"].idxmax()
     best_value_idx = df["_DIST"].idxmax()
