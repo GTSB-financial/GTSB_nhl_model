@@ -1536,41 +1536,6 @@ def main():
 
     df = pd.DataFrame(rows)
 
-
-    # V10 - O/U PROBABILITY COMPARISON
-    with st.expander("V10 - Probability Comparison"):
-        comparison = []
-
-        for _, game in df.iterrows():
-            if pd.isna(game["Line"]):
-                continue
-
-            predicted = float(game["Proj"])
-            line = float(game["Line"])
-
-            p135 = win_prob_normal(
-                predicted, line, "OVER", sigma=1.35
-            )
-            p200 = win_prob_normal(
-                predicted, line, "OVER", sigma=2.00
-            )
-
-            comparison.append({
-                "Matchup": f"{game['Away']} @ {game['Home']}",
-                "Projection": predicted,
-                "DK Line": line,
-                "Over % (1.35)": round(p135 * 100, 1),
-                "Over % (2.00)": round(p200 * 100, 1),
-                "Difference": round((p135 - p200) * 100, 1)
-            })
-
-        st.dataframe(
-            pd.DataFrame(comparison),
-            hide_index=True,
-            use_container_width=True
-        )
-
-
     best_bet_idx = df["_EV_MAX"].idxmax()
     best_value_idx = df["_DIST"].idxmax()
 
